@@ -1,0 +1,30 @@
+[project]
+name = "remarkable-sync"
+version = "0.1.0"
+description = "Sync reMarkable notebooks over USB into Markdown + PNG for coding agents"
+readme = "README.md"
+authors = [
+    { name = "Dylan Martin", email = "dmarticus@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.18.0",
+    "resvg-py>=0.5.0",
+    "rmc>=0.3.0",
+    "rmscene>=0.6.1",
+]
+
+[project.scripts]
+remarkable-sync = "remarkable_sync.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
