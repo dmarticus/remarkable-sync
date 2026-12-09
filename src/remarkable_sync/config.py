@@ -24,9 +24,10 @@ class Paths:
     state_file: Path
     lock_file: Path
     log_file: Path
+    include_file: Path
 
     @classmethod
-    def under(cls, output_root: Path, data_root: Path, log_file: Path) -> "Paths":
+    def under(cls, output_root: Path, data_root: Path, log_file: Path, include_file: Path | None = None) -> "Paths":
         return cls(
             output_root=output_root,
             data_root=data_root,
@@ -34,6 +35,7 @@ class Paths:
             state_file=data_root / "state.json",
             lock_file=data_root / "lock",
             log_file=log_file,
+            include_file=include_file or data_root / "include.txt",
         )
 
 
@@ -43,4 +45,5 @@ def default_paths() -> Paths:
         output_root=home / "notes" / "remarkable",
         data_root=home / "Library" / "Application Support" / "remarkable-sync",
         log_file=home / "Library" / "Logs" / "remarkable-sync.log",
+        include_file=home / ".config" / "remarkable-sync" / "include.txt",
     )
