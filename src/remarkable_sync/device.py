@@ -1,0 +1,149 @@
+"""Read-only access to the tablet over USB SSH.
+
+The tablet has no rsync, so we list files with `find`/`stat` and stream the
+changed ones back with `tar -c`. Nothing is ever written to the tablet.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+from typing import Callable
+
+from .config import HOST, REMOTE_ROOT, SSH_KEY
+
+LIST_CMD = f"cd {REMOTE_ROOT} && find . -type f -exec stat -c '%n|%Y|%s' {{}} +"
+_MAX_ARGS_BYTES = 100_000
+
+Listing = dict[str, tuple[int, int]]
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+class DeviceError(Exception):
+    pass
+
+
+class AuthError(DeviceError):
+    pass
+
+
+def is_reachable(host: str = HOST, port: int = 22, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _classify(returncode: int, stderr: bytes) -> DeviceError:
+    text = stderr.decode(errors="replace").strip()
+    if "Permission denied" in text:
+        return AuthError(text)
+    return DeviceError(f"ssh exited {returncode}: {text}")
+
+
+def _ssh(cmd: str, stdout=subprocess.PIPE) -> subprocess.CompletedProcess:
+    proc = subprocess.run(
+        [
+            "ssh", "-i", str(SSH_KEY),
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=5",
+            "-o", "StrictHostKeyChecking=accept-new",
+            f"root@{HOST}", cmd,
+        ],
+        stdout=stdout,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        raise _classify(proc.returncode, proc.stderr)
+    return proc
+
+
+def list_remote(run: Runner = _ssh) -> Listing:
+    out = run(LIST_CMD).stdout.decode()
+    listing: Listing = {}
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        name, mtime, size = line.rsplit("|", 2)
+        listing[name] = (int(mtime), int(size))
+    return listing
+
+
+def _batches(paths: list[str]) -> list[list[str]]:
+    batches, cur, size = [], [], 0
+    for p in paths:
+        q = len(shlex.quote(p)) + 1
+        if cur and size + q > _MAX_ARGS_BYTES:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(p)
+        size += q
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _fetch_into(staging: Path, paths: list[str], listing: Listing, run: Runner) -> None:
+    for batch in _batches(paths):
+        cmd = f"cd {REMOTE_ROOT} && tar -cf - -- " + " ".join(shlex.quote(p) for p in batch)
+        archive = staging / ".batch.tar"
+        with open(archive, "wb") as f:
+            run(cmd, stdout=f)
+        try:
+            with tarfile.open(archive) as tf:
+                tf.extractall(staging, filter="data")
+        except (tarfile.TarError, EOFError, OSError) as e:
+            raise DeviceError(f"incomplete copy from tablet: {e}") from e
+        finally:
+            archive.unlink(missing_ok=True)
+        for p in batch:
+            local = staging / p
+            if not local.is_file() or local.stat().st_size != listing[p][1]:
+                raise DeviceError(f"incomplete copy from tablet: {p}")
+
+
+def sync_mirror(mirror: Path, previous: Listing, run: Runner = _ssh) -> tuple[Listing, set[str]]:
+    """Bring `mirror` in line with the tablet. Returns (new listing, changed relpaths).
+
+    Changed files are staged in a temp dir and only moved into the mirror once
+    every batch arrived intact, so a pulled cable never leaves half-written files.
+    """
+    mirror = Path(mirror)
+    mirror.mkdir(parents=True, exist_ok=True)
+    listing = list_remote(run)
+
+    to_fetch = sorted(
+        p for p, v in listing.items() if previous.get(p) != v or not (mirror / p).is_file()
+    )
+    removed = {p for p in previous if p not in listing}
+    for f in mirror.rglob("*"):
+        if f.is_file():
+            rel = "./" + f.relative_to(mirror).as_posix()
+            if rel not in listing:
+                removed.add(rel)
+
+    if to_fetch:
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=mirror.parent))
+        try:
+            _fetch_into(staging, to_fetch, listing, run)
+            for p in to_fetch:
+                dest = mirror / p
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(staging / p, dest)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    for p in removed:
+        (mirror / p).unlink(missing_ok=True)
+    for d in sorted((d for d in mirror.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
+        if not any(d.iterdir()):
+            d.rmdir()
+
+    return listing, set(to_fetch) | removed
