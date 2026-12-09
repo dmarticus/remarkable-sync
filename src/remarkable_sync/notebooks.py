@@ -109,23 +109,36 @@ def safe_name(name: str) -> str:
     return s or "untitled"
 
 
+def assign_dirs(all_nbs: list[Notebook], root: Path) -> dict[str, Path]:
+    """Give every notebook a distinct output directory.
+
+    Collisions are judged on the final path, case-folded (macOS filesystems are
+    case-insensitive), so `Work/X` and `work/X`, or `a:b` and `a-b`, never share a
+    directory. Within a clash the older notebook keeps the plain name; a folder of
+    the same name always wins over a notebook.
+    """
+    def segs(nb: Notebook) -> tuple[str, ...]:
+        return tuple(safe_name(f) for f in nb.folder) + (safe_name(nb.name),)
+
+    folder_keys = {
+        tuple(s.casefold() for s in segs(nb)[:i]) for nb in all_nbs for i in range(1, len(nb.folder) + 1)
+    }
+    groups: dict[tuple[str, ...], list[Notebook]] = {}
+    for nb in all_nbs:
+        groups.setdefault(tuple(s.casefold() for s in segs(nb)), []).append(nb)
+
+    out: dict[str, Path] = {}
+    for key, members in groups.items():
+        members.sort(key=lambda o: (o.created, o.id))
+        offset = 1 if key in folder_keys else 0
+        for rank, nb in enumerate(members, start=offset):
+            *parents, name = segs(nb)
+            out[nb.id] = Path(root, *parents, name if rank == 0 else f"{name} ({rank + 1})")
+    return out
+
+
 def output_dir(nb: Notebook, all_nbs: list[Notebook], root: Path) -> Path:
-    parent = Path(root, *(safe_name(f) for f in nb.folder))
-    key = safe_name(nb.name).casefold()  # macOS filesystems are case-insensitive
-    siblings = sorted(
-        (o for o in all_nbs if o.folder == nb.folder and safe_name(o.name).casefold() == key),
-        key=lambda o: (o.created, o.id),
-    )
-    # A subfolder with the same name already owns the plain directory.
-    folder_clash = any(
-        len(o.folder) > len(nb.folder)
-        and o.folder[: len(nb.folder)] == nb.folder
-        and safe_name(o.folder[len(nb.folder)]).casefold() == key
-        for o in all_nbs
-    )
-    rank = [o.id for o in siblings].index(nb.id) + (1 if folder_clash else 0)
-    name = safe_name(nb.name) if rank == 0 else f"{safe_name(nb.name)} ({rank + 1})"
-    return parent / name
+    return assign_dirs(all_nbs, root)[nb.id]
 
 
 def load_includes(path: Path) -> list[str]:

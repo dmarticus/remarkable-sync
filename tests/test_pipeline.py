@@ -110,7 +110,7 @@ def test_failed_transcription_writes_pending_marker_and_retries_next_run(env):
     assert (page.with_suffix(".png")).exists()
     assert s.pending_pages == 2
     t = FakeTranscriber()
-    run(env, t, includes=["Work"], changed=set())
+    pipeline.process(env, set(), t, ["Work"], now=__import__("time").time() + 3600)  # after the backoff
     assert sorted(t.calls) == ["Auth flow, page 1", "Auth flow, page 2"]
     assert "pending" not in page.read_text()
 
@@ -166,3 +166,156 @@ def test_state_saved_per_notebook(env):
     t = FakeTranscriber()
     run(env, t, includes=["Work", "Workshop notes"], changed=set())
     assert t.calls == ["Workshop notes, page 1"]
+
+
+# ---- fixes from the final review ----------------------------------------------
+
+from conftest import IDEAS_NEW, IDEAS_OLD, WORKSHOP
+
+
+class CountingTranscriber(FakeTranscriber):
+    """Returns a unique body per call so content can be traced to the call that made it."""
+
+    def page(self, png, typed_text, context):
+        self.calls.append(context)
+        return TranscriptResult(True, f"body #{len(self.calls)}", "")
+
+
+def _give_pages(root, nb_id, pids, variant):
+    """Distinct but still-parseable copies of the sample page (up to 3 trailing NULs parse)."""
+    assert 1 <= variant <= 3 and len(pids) == 1
+    (root / nb_id).mkdir(exist_ok=True)
+    (root / nb_id / f"{pids[0]}.rm").write_bytes(SAMPLE_RM.read_bytes() + b"\0" * variant)
+
+
+def _set_meta(root, nb_id, **kv):
+    meta = root / f"{nb_id}.metadata"
+    m = json.loads(meta.read_text())
+    m.update(kv)
+    meta.write_text(json.dumps(m))
+
+
+def test_renaming_one_of_two_same_named_notebooks_keeps_each_ones_content(env):
+    _give_pages(env.mirror, IDEAS_OLD, ["io1"], 1)
+    _give_pages(env.mirror, IDEAS_NEW, ["in1"], 2)
+    run(env, CountingTranscriber(), includes=["Ideas"])
+    old_body = (env.output_root / "Ideas" / "page-001.md").read_text().split("---\n")[-1]
+    new_body = (env.output_root / "Ideas (2)" / "page-001.md").read_text().split("---\n")[-1]
+    assert old_body != new_body
+
+    _set_meta(env.mirror, IDEAS_OLD, visibleName="Old notes")
+    t = CountingTranscriber()
+    run(env, t, includes=["Ideas", "Old notes"])
+    assert t.calls == []
+    assert (env.output_root / "Old notes" / "page-001.md").read_text().split("---\n")[-1] == old_body
+    assert (env.output_root / "Ideas" / "page-001.md").read_text().split("---\n")[-1] == new_body
+    assert not (env.output_root / "Ideas (2)").exists()
+
+
+def test_folders_differing_only_by_case_get_separate_dirs(env):
+    from conftest import _content, _meta
+
+    _meta(env.mirror, "f-lower", "work", type_="CollectionType")
+    _meta(env.mirror, "nb-lower", "Workshop notes", parent="f-lower")
+    _content(env.mirror, "nb-lower", pages=[{"id": "lp1", "idx": {"value": "ba"}}])
+    _give_pages(env.mirror, "nb-lower", ["lp1"], 1)
+    _meta(env.mirror, "nb-upper", "Workshop notes", parent="f0000000-0000-0000-0000-000000000001")
+    _content(env.mirror, "nb-upper", pages=[{"id": "up1", "idx": {"value": "ba"}}])
+    _give_pages(env.mirror, "nb-upper", ["up1"], 2)
+    run(env, CountingTranscriber(), includes=["Work/Workshop notes", "work/Workshop notes"])
+    dirs = {p.parent for p in env.output_root.rglob("page-001.md")}
+    assert len(dirs) == 2
+
+
+def test_unreadable_page_does_not_block_other_pages_or_notebooks(env):
+    bad = env.mirror / AUTH / "auth-p1.rm"
+    bad.write_bytes(b"reMarkable .lines file, version=6          " + b"\xff" * 40)
+    t = FakeTranscriber()
+    s = run(env, t, includes=["Work", "Workshop notes"])
+    p1 = (env.output_root / "Work" / "Design" / "Auth flow" / "page-001.md").read_text()
+    assert "<!-- transcription pending: render failed" in p1
+    assert "Auth flow, page 2" in t.calls and "Workshop notes, page 1" in t.calls
+    assert s.pending_pages == 1
+
+
+def test_edit_is_picked_up_even_without_changed_set(env):
+    run(env, FakeTranscriber(), includes=["Work"])
+    rm = env.mirror / AUTH / "auth-p2.rm"
+    rm.write_bytes(rm.read_bytes() + b"\0")
+    t = FakeTranscriber()
+    run(env, t, includes=["Work"], changed=set())  # a previous run died before processing
+    assert t.calls == ["Auth flow, page 2"]
+
+
+def test_failed_pages_back_off(env):
+    t0 = 1_800_000_000.0
+    t = FakeTranscriber(ok=False)
+    pipeline.process(env, everything(env), t, ["Work"], now=t0)
+    assert len(t.calls) == 2
+    pipeline.process(env, set(), t, ["Work"], now=t0 + 60)
+    assert len(t.calls) == 2  # not due yet
+    pipeline.process(env, set(), t, ["Work"], now=t0 + 3 * 3600)
+    assert len(t.calls) == 4
+
+
+def test_refused_page_is_not_retried_until_it_changes(env):
+    class Refuses(FakeTranscriber):
+        def page(self, png, typed_text, context):
+            self.calls.append(context)
+            return TranscriptResult(False, "", "refused")
+
+    t = Refuses()
+    pipeline.process(env, everything(env), t, ["Workshop notes"], now=1e9)
+    pipeline.process(env, set(), t, ["Workshop notes"], now=1e9 + 10 * 86400)
+    assert len(t.calls) == 1
+    rm = env.mirror / WORKSHOP / "ws-p1.rm"
+    rm.write_bytes(rm.read_bytes() + b"\0")
+    pipeline.process(env, set(), t, ["Workshop notes"], now=1e9 + 10 * 86400)
+    assert len(t.calls) == 2
+
+
+def test_truncated_transcription_keeps_partial_text(env):
+    class Truncates(FakeTranscriber):
+        def page(self, png, typed_text, context):
+            self.calls.append(context)
+            return TranscriptResult(False, "partial words", "truncated")
+
+    t = Truncates()
+    pipeline.process(env, everything(env), t, ["Workshop notes"], now=1e9)
+    md = (env.output_root / "Workshop notes" / "page-001.md").read_text()
+    assert "partial words" in md and "truncated" in md
+    pipeline.process(env, set(), t, ["Workshop notes"], now=1e9 + 86400)
+    assert len(t.calls) == 1
+
+
+def test_exclude_then_include_reuses_transcriptions(env):
+    run(env, FakeTranscriber(), includes=["Work"])
+    run(env, FakeTranscriber(), includes=[], changed=set())
+    t = FakeTranscriber()
+    run(env, t, includes=["Work"], changed=set())
+    assert t.calls == []
+    assert "transcribed Auth flow, page 1" in (env.output_root / "Work" / "Design" / "Auth flow" / "page-001.md").read_text()
+
+
+def test_interrupted_notebook_keeps_finished_pages(env):
+    class DiesOnPage2(FakeTranscriber):
+        def page(self, png, typed_text, context):
+            if context.endswith("page 2"):
+                raise KeyboardInterrupt
+            return super().page(png, typed_text, context)
+
+    with pytest.raises(KeyboardInterrupt):
+        run(env, DiesOnPage2(), includes=["Work"])
+    t = FakeTranscriber()
+    run(env, t, includes=["Work"], changed=set())
+    assert t.calls == ["Auth flow, page 2"]
+
+
+def test_zero_page_notebook_is_not_published(env):
+    from conftest import _content, _meta
+
+    _meta(env.mirror, "empty-nb", "Spec", parent="f0000000-0000-0000-0000-000000000001")
+    _content(env.mirror, "empty-nb", file_type="pdf", pages=[{"id": "x", "idx": {"value": "ba"}}])
+    run(env, FakeTranscriber(), includes=["Work"])
+    assert not (env.output_root / "Work" / "Spec").exists()
+    assert "Spec" not in (env.output_root / "INDEX.md").read_text()

@@ -24,6 +24,8 @@ class FakeRemote:
             lines = []
             for dirpath, _, files in os.walk(self.root):
                 for name in files:
+                    if not name.endswith(device.SYNCED_SUFFIXES):
+                        continue
                     full = os.path.join(dirpath, name)
                     rel = "./" + os.path.relpath(full, self.root)
                     st = os.stat(full)
@@ -33,7 +35,7 @@ class FakeRemote:
         self.tar_calls.append(cmd)
         local = cmd.replace(f"cd {REMOTE_ROOT}", f"cd '{self.root}'", 1)
         data = subprocess.run(["bash", "-c", local], capture_output=True, check=True).stdout
-        if self.truncate_tar:
+        if self.truncate_tar is True or self.truncate_tar == len(self.tar_calls):
             data = data[: len(data) // 3]
         if stdout is subprocess.PIPE:
             return subprocess.CompletedProcess(cmd, 0, data, b"")
@@ -132,3 +134,49 @@ def test_is_reachable_true_on_open_port():
         assert device.is_reachable("127.0.0.1", s.getsockname()[1], timeout=0.5) is True
     finally:
         s.close()
+
+
+def test_only_note_files_are_listed_and_copied(tmp_path, remote):
+    (remote.root / "nb1.pdf").write_bytes(b"%PDF" * 1000)
+    (remote.root / "nb1.thumbnails").mkdir()
+    (remote.root / "nb1.thumbnails" / "p1.png").write_bytes(b"png")
+    assert "-name '*.rm'" in device.LIST_CMD and "-name '*.metadata'" in device.LIST_CMD
+    mirror = tmp_path / "mirror"
+    device.sync_mirror(mirror, {}, run=remote)
+    assert not (mirror / "nb1.pdf").exists()
+    assert not (mirror / "nb1.thumbnails").exists()
+
+
+def test_completed_batches_kept_when_later_batch_fails(tmp_path, remote, monkeypatch):
+    monkeypatch.setattr(device, "_MAX_ARGS_BYTES", 20)  # one file per batch
+    remote.truncate_tar = 3  # third tar call is cut off
+    mirror = tmp_path / "mirror"
+    with pytest.raises(device.DeviceError):
+        device.sync_mirror(mirror, {}, run=remote)
+    kept = sorted(p.name for p in mirror.rglob("*") if p.is_file())
+    assert len(kept) == 2
+    remote.truncate_tar = False
+    remote.tar_calls.clear()
+    _, changed = device.sync_mirror(mirror, {}, run=remote)  # no saved listing: local files are trusted
+    assert len(remote.tar_calls) == 1 and len(changed) == 1
+
+
+def test_ssh_uses_keepalive_and_timeout(monkeypatch):
+    seen = {}
+
+    def fake_run(args, **kw):
+        seen["args"], seen["kw"] = args, kw
+        raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+
+    monkeypatch.setattr(device.subprocess, "run", fake_run)
+    with pytest.raises(device.DeviceError, match="timed out"):
+        device._ssh("true")
+    joined = " ".join(seen["args"])
+    assert "ServerAliveInterval=5" in joined and "ServerAliveCountMax=3" in joined
+    assert seen["kw"]["timeout"] > 0
+
+
+def test_host_key_failure_has_its_own_error():
+    err = device._classify(255, b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n")
+    assert isinstance(err, device.HostKeyError)
+    assert "ssh-keygen -R 10.11.99.1" in str(err)

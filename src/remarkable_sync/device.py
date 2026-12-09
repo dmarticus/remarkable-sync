@@ -18,7 +18,15 @@ from typing import Callable
 
 from .config import HOST, REMOTE_ROOT, SSH_KEY
 
-LIST_CMD = f"cd {REMOTE_ROOT} && find . -type f -exec stat -c '%n|%Y|%s' {{}} +"
+# Only what we need: metadata, page order and pen strokes (not PDFs, EPUBs or thumbnails).
+SYNCED_SUFFIXES = (".metadata", ".content", ".rm")
+LIST_CMD = (
+    f"cd {REMOTE_ROOT} && find . -type f "
+    "\\( -name '*.metadata' -o -name '*.content' -o -name '*.rm' \\) "
+    "-exec stat -c '%n|%Y|%s' {} +"
+)
+LIST_TIMEOUT = 60
+TAR_TIMEOUT = 900
 _MAX_ARGS_BYTES = 100_000
 
 Listing = dict[str, tuple[int, int]]
@@ -30,6 +38,10 @@ class DeviceError(Exception):
 
 
 class AuthError(DeviceError):
+    pass
+
+
+class HostKeyError(DeviceError):
     pass
 
 
@@ -45,21 +57,33 @@ def _classify(returncode: int, stderr: bytes) -> DeviceError:
     text = stderr.decode(errors="replace").strip()
     if "Permission denied" in text:
         return AuthError(text)
+    if "Host key verification failed" in text or "HOST IDENTIFICATION HAS CHANGED" in text:
+        return HostKeyError(
+            "the tablet's SSH host key changed (usually after a firmware update). "
+            f"If you trust it, run: ssh-keygen -R {HOST}"
+        )
     return DeviceError(f"ssh exited {returncode}: {text}")
 
 
 def _ssh(cmd: str, stdout=subprocess.PIPE) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        [
-            "ssh", "-i", str(SSH_KEY),
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=5",
-            "-o", "StrictHostKeyChecking=accept-new",
-            f"root@{HOST}", cmd,
-        ],
-        stdout=stdout,
-        stderr=subprocess.PIPE,
-    )
+    timeout = LIST_TIMEOUT if stdout is subprocess.PIPE else TAR_TIMEOUT
+    try:
+        proc = subprocess.run(
+            [
+                "ssh", "-i", str(SSH_KEY),
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=5",
+                "-o", "ServerAliveInterval=5",
+                "-o", "ServerAliveCountMax=3",
+                "-o", "StrictHostKeyChecking=accept-new",
+                f"root@{HOST}", cmd,
+            ],
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise DeviceError(f"ssh timed out after {timeout}s") from e
     if proc.returncode != 0:
         raise _classify(proc.returncode, proc.stderr)
     return proc
@@ -90,8 +114,18 @@ def _batches(paths: list[str]) -> list[list[str]]:
     return batches
 
 
-def _fetch_into(staging: Path, paths: list[str], listing: Listing, run: Runner) -> None:
-    for batch in _batches(paths):
+def _local_matches(mirror: Path, rel: str, remote: tuple[int, int]) -> bool:
+    try:
+        st = (mirror / rel).stat()
+    except FileNotFoundError:
+        return False
+    return (int(st.st_mtime), st.st_size) == remote
+
+
+def _fetch_batch(mirror: Path, batch: list[str], listing: Listing, run: Runner) -> None:
+    """Fetch one batch into a staging dir, verify it, then move it into the mirror."""
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=mirror.parent))
+    try:
         cmd = f"cd {REMOTE_ROOT} && tar -cf - -- " + " ".join(shlex.quote(p) for p in batch)
         archive = staging / ".batch.tar"
         with open(archive, "wb") as f:
@@ -101,27 +135,33 @@ def _fetch_into(staging: Path, paths: list[str], listing: Listing, run: Runner) 
                 tf.extractall(staging, filter="data")
         except (tarfile.TarError, EOFError, OSError) as e:
             raise DeviceError(f"incomplete copy from tablet: {e}") from e
-        finally:
-            archive.unlink(missing_ok=True)
+        archive.unlink()
         for p in batch:
             local = staging / p
             if not local.is_file() or local.stat().st_size != listing[p][1]:
                 raise DeviceError(f"incomplete copy from tablet: {p}")
+        for p in batch:
+            dest = mirror / p
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.utime(staging / p, (listing[p][0], listing[p][0]))
+            os.replace(staging / p, dest)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def sync_mirror(mirror: Path, previous: Listing, run: Runner = _ssh) -> tuple[Listing, set[str]]:
     """Bring `mirror` in line with the tablet. Returns (new listing, changed relpaths).
 
-    Changed files are staged in a temp dir and only moved into the mirror once
-    every batch arrived intact, so a pulled cable never leaves half-written files.
+    Each batch is staged and verified before it is moved into the mirror, so a pulled
+    cable never leaves half-written files, and finished batches are kept for next time.
+    A local file is up to date when its (mtime, size) matches the tablet's; `previous`
+    only contributes deletions.
     """
     mirror = Path(mirror)
     mirror.mkdir(parents=True, exist_ok=True)
     listing = list_remote(run)
 
-    to_fetch = sorted(
-        p for p, v in listing.items() if previous.get(p) != v or not (mirror / p).is_file()
-    )
+    to_fetch = sorted(p for p, v in listing.items() if not _local_matches(mirror, p, v))
     removed = {p for p in previous if p not in listing}
     for f in mirror.rglob("*"):
         if f.is_file():
@@ -129,16 +169,8 @@ def sync_mirror(mirror: Path, previous: Listing, run: Runner = _ssh) -> tuple[Li
             if rel not in listing:
                 removed.add(rel)
 
-    if to_fetch:
-        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=mirror.parent))
-        try:
-            _fetch_into(staging, to_fetch, listing, run)
-            for p in to_fetch:
-                dest = mirror / p
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staging / p, dest)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
+    for batch in _batches(to_fetch):
+        _fetch_batch(mirror, batch, listing, run)
 
     for p in removed:
         (mirror / p).unlink(missing_ok=True)

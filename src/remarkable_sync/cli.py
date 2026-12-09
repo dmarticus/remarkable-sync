@@ -50,26 +50,43 @@ def _publish(paths) -> pipeline.Summary:
     return pipeline.process(paths, set(), make_transcriber(), nbs.load_includes(paths.include_file))
 
 
+def _log_throttled(paths, state: State, kind: str, level: int, msg: str, *args) -> None:
+    """Log a repeating device problem at most once an hour per kind."""
+    key = f"last_log:{kind}"
+    if time.time() - state.meta.get(key, 0) >= AUTH_LOG_INTERVAL:
+        log.log(level, msg, *args)
+        state.meta[key] = time.time()
+        state.save(paths.state_file)
+
+
 def cmd_run(args) -> int:
     paths = default_paths()
     with run_lock(paths.lock_file) as got:
-        if not got or not device.is_reachable():
+        if not got:
+            return 0
+        if not device.is_reachable():
+            # Unplugged: still retry pages whose transcription is due, from the local copy.
+            if State.load(paths.state_file).any_due(time.time()):
+                with _logging_to(paths.log_file, args.verbose):
+                    s = _publish(paths)
+                    log.info("retried pending pages: %d transcribed, %d still pending", s.new_pages, s.pending_pages)
             return 0
         with _logging_to(paths.log_file, args.verbose):
             state = State.load(paths.state_file)
             try:
                 listing, changed = device.sync_mirror(paths.mirror, state.remote_listing)
             except device.AuthError:
-                if time.time() - state.meta.get("last_auth_log", 0) >= AUTH_LOG_INTERVAL:
-                    log.error(
-                        "SSH key rejected by the tablet (a firmware update can reset it). Re-run: "
-                        "ssh-copy-id -i ~/.ssh/remarkable root@10.11.99.1"
-                    )
-                    state.meta["last_auth_log"] = time.time()
-                    state.save(paths.state_file)
+                _log_throttled(
+                    paths, state, "auth", logging.ERROR,
+                    "SSH key rejected by the tablet (a firmware update can reset it). Re-run: "
+                    "ssh-copy-id -i ~/.ssh/remarkable root@10.11.99.1",
+                )
+                return 1
+            except device.HostKeyError as e:
+                _log_throttled(paths, state, "hostkey", logging.ERROR, "%s", e)
                 return 1
             except device.DeviceError as e:
-                log.warning("sync aborted, will retry next time: %s", e)
+                _log_throttled(paths, state, "device", logging.WARNING, "sync aborted, will retry next time: %s", e)
                 return 1
             state.remote_listing = listing
             state.meta["last_sync"] = time.time()
@@ -110,7 +127,12 @@ def _edit_includes(paths, entry: str, add: bool) -> int:
         current.remove(entry)
     paths.include_file.parent.mkdir(parents=True, exist_ok=True)
     header = "# Notebooks and folders synced to ~/notes/remarkable (one per line)\n"
-    paths.include_file.write_text(header + "".join(f"{e}\n" for e in current))
+    tmp = paths.include_file.with_name(f".{paths.include_file.name}.tmp")
+    tmp.write_text(header + "".join(f"{e}\n" for e in current))
+    try:
+        os.replace(tmp, paths.include_file)
+    finally:
+        tmp.unlink(missing_ok=True)
 
     with run_lock(paths.lock_file) as got:
         if not got:
