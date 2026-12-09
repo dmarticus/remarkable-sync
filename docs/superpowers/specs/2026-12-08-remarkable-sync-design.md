@@ -8,6 +8,7 @@ Make handwritten notes and drawings from a reMarkable (rM1/rM2, no Connect subsc
 - Each page becomes Markdown (transcribed handwriting + typed text) plus a PNG, so agents can search text and look at drawings directly.
 - Notes stay readable by agents after the tablet is unplugged.
 - Only new or changed pages are re-rendered and re-transcribed.
+- Opt-in only: a notebook is rendered, transcribed and published only if it (or a folder above it) is on the include list. The list starts empty.
 
 ## Non-goals
 - Cloud sync / rmapi (no Connect; USB is enough).
@@ -30,6 +31,12 @@ Make handwritten notes and drawings from a reMarkable (rM1/rM2, no Connect subsc
 4. **Transcribe:** send each new/changed page PNG to Claude vision; get Markdown that preserves structure (headings, lists, checkboxes) and briefly describes any drawing/diagram. Typed text on the page is extracted directly.
 5. **Output:** `~/notes/remarkable/<folder path>/<notebook>/page-NNN.md` + `page-NNN.png`, plus a per-notebook `index.md` and a top-level `INDEX.md` listing notebooks by last-modified date so agents can find recent notes.
 6. **Agent wiring:** a short snippet for `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` pointing at the folder and explaining the layout.
+
+## Include list (decided 2026-12-08)
+- `~/.config/remarkable-sync/include.txt`, one entry per line: a notebook or folder path as shown on the tablet (`Daily log`, `Work/Design`). A folder entry includes everything under it. `#` comments allowed.
+- `remarkable-sync list` shows every notebook with whether it is included; `remarkable-sync include <path>` / `exclude <path>` edit the file.
+- The raw mirror (in Application Support, not read by agents) still holds every notebook so that opting one in later needs no re-copy. Removing an entry deletes that notebook's output from `~/notes/remarkable/`.
+- OCR stays with the Anthropic API (user considered local OCR and chose the API).
 
 ## Calls I made (override any)
 - Python, managed with `uv` (system Python is 3.9; the rendering libraries want newer).

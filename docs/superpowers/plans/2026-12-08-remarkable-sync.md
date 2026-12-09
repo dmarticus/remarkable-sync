@@ -19,6 +19,7 @@
 - Model `claude-opus-5-5`, overridable with `REMARKABLE_SYNC_MODEL`. Server-side refusal fallback on (`betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`). `output_config={"effort": "low"}`.
 - API key: `ANTHROPIC_API_KEY` env var if set, otherwise macOS Keychain item service `remarkable-sync`, account `anthropic` (`security find-generic-password -s remarkable-sync -a anthropic -w`). The key never goes in the plist or the repo.
 - Pages are transcribed only when new or when their `.rm` hash changes.
+- Opt-in include list at `~/.config/remarkable-sync/include.txt` (see spec § Include list); notebooks not included are never rendered, transcribed, or written to the output root.
 - Items whose metadata has `deleted: true` or whose ancestor chain reaches `parent == "trash"` are excluded, and their output is removed.
 
 ## Review Focus
@@ -80,9 +81,11 @@ Blocked until the user has run `ssh-copy-id -i ~/.ssh/remarkable root@10.11.99.1
 - `@dataclass Page(id: str, number: int, rm_path: Path | None)` (`None` = blank page with no `.rm`)
 - `@dataclass Notebook(id: str, name: str, folder: tuple[str, ...], kind: Literal["notebook","pdf","epub"], last_modified: datetime, pages: list[Page])`
 - `notebooks.load(mirror: Path) -> list[Notebook]`: reads `<id>.metadata` (`visibleName`, `parent`, `type`, `deleted`, `lastModified` in ms) and `<id>.content` (`fileType`; page order from `cPages.pages[]` skipping entries with `deleted`, falling back to the legacy `pages: [ids]`). Excludes trash and deleted items, and their descendants.
+- `notebooks.load_includes(path: Path) -> list[str]`; `notebooks.is_included(nb: Notebook, includes: list[str]) -> bool` (match on `'/'.join(folder + (name,))` equal to an entry or starting with `entry + '/'`, case-sensitive).
+- Parents whose `.metadata` is missing are treated as root (seen on the real device).
 - `notebooks.safe_name(name: str) -> str` and `notebooks.output_dir(nb, all_nbs, root) -> Path` (applies `safe_name` per folder segment; on a sibling collision, the older-created notebook keeps the plain name and the other gets ` (2)`).
 
-- [ ] **Step 1: Failing tests** against `tests/fixtures/xochitl`: `test_loads_fixture_notebook_with_ordered_pages`; `test_folder_path_resolved`; `test_trashed_excluded`; `test_pdf_kind_and_annotated_pages_only`; `test_safe_name` with `"a/b:c"→"a-b-c"`, `".hidden"→"hidden"`, and an emoji kept as is; `test_duplicate_names_get_suffix`.
+- [ ] **Step 1: Failing tests** against `tests/fixtures/xochitl`: `test_loads_fixture_notebook_with_ordered_pages`; `test_folder_path_resolved`; `test_trashed_excluded`; `test_pdf_kind_and_annotated_pages_only`; `test_safe_name` with `"a/b:c"→"a-b-c"`, `".hidden"→"hidden"`, and an emoji kept as is; `test_duplicate_names_get_suffix`; `test_include_notebook_and_folder_prefix` (`'Work'` includes `Work/Design/X`, not `Workshop/Y`); `test_missing_parent_is_root`.
 - [ ] **Step 2–4:** FAIL → implement → PASS. Commit.
 
 ### Task 4: Render and transcribe
@@ -106,16 +109,16 @@ The transcription prompt (exact): "Transcribe this handwritten notebook page int
 **Interfaces — Consumes:** Tasks 1–4. **Produces:**
 - `output.write_page(dir: Path, page: Page, png_src: Path, md: str, meta: dict)`: the `.md` starts with YAML front matter (`notebook`, `folder`, `page`, `modified`, `image: page-NNN.png`).
 - `output.write_indexes(root: Path, notebooks: list[Notebook])`: `index.md` per notebook (title, modified, page links); `INDEX.md` (one line per notebook, newest first: `- 2026-12-08 · Work/Design · [Auth flow](Work/Design/Auth flow/index.md) · 6 pages`).
-- `pipeline.process(paths: Paths, changed: set[str], transcriber) -> Summary`: loads notebooks; renders and transcribes pages that aren't `page_done`; removes output dirs of notebooks that disappeared or moved (moving existing `.md`/`.png` to the new path instead of redoing them); writes indexes; saves state. `Summary(new_pages, pending_pages, removed_notebooks)`.
+- `pipeline.process(paths: Paths, changed: set[str], transcriber, includes: list[str]) -> Summary`: loads notebooks, keeps only included ones; renders and transcribes pages that aren't `page_done`; removes output dirs of notebooks that disappeared or moved (moving existing `.md`/`.png` to the new path instead of redoing them); writes indexes; saves state. `Summary(new_pages, pending_pages, removed_notebooks)`.
 
-- [ ] **Step 1: Failing tests** (fixture mirror in `tmp_path`, fake transcriber): `test_first_run_writes_pages_and_indexes`; `test_second_run_no_transcriber_calls`; `test_changed_page_only_retranscribed`; `test_rename_moves_output_without_retranscribe`; `test_trashed_notebook_output_removed`; `test_failed_transcription_writes_pending_marker_and_retries_next_run`; `test_blank_page_skipped_from_transcription`.
+- [ ] **Step 1: Failing tests** (fixture mirror in `tmp_path`, fake transcriber): `test_first_run_writes_pages_and_indexes`; `test_second_run_no_transcriber_calls`; `test_changed_page_only_retranscribed`; `test_rename_moves_output_without_retranscribe`; `test_trashed_notebook_output_removed`; `test_failed_transcription_writes_pending_marker_and_retries_next_run`; `test_blank_page_skipped_from_transcription`; `test_not_included_notebook_never_transcribed`; `test_removed_include_deletes_output`.
 - [ ] **Step 2–4:** FAIL → implement → PASS. Commit.
 
 ### Task 6: CLI, launchd install and agent instructions
 
 **Files:** Create `src/remarkable_sync/cli.py`, `README.md`; Test `tests/test_cli.py`
 
-**Interfaces — Produces:** `remarkable-sync run [--verbose]`, `remarkable-sync install`, `remarkable-sync uninstall`, `remarkable-sync set-key` (prompts with `getpass`, stores in the Keychain), `remarkable-sync status` (last sync, page counts, pending count).
+**Interfaces — Produces:** `remarkable-sync run [--verbose]`, `remarkable-sync install`, `remarkable-sync uninstall`, `remarkable-sync set-key` (prompts with `getpass`, stores in the Keychain), `remarkable-sync status` (last sync, page counts, pending count), `remarkable-sync list`, `remarkable-sync include <path>`, `remarkable-sync exclude <path>`.
 
 - `run`: takes the lock (exit 0 if held) → `is_reachable` (exit 0 quietly if not) → `sync_mirror` → `process` → logs one summary line. On `AuthError`, logs the re-key message at most once per hour (timestamp kept in state).
 - `install`: writes `~/Library/LaunchAgents/com.remarkable-sync.plist` (`StartInterval` 120, `RunAtLoad` true, `ProgramArguments` = absolute path to the venv's `remarkable-sync` + `run`, stdout/stderr to the log file), then `launchctl bootstrap gui/$UID <plist>`.
