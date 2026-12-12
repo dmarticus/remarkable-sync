@@ -121,7 +121,7 @@ def _build_page(nb, page, staging: Path, prev: dict, cache: Cache, transcriber, 
         if page.rm_path is None or not render.has_content(page.rm_path):
             body = output.BLANK_BODY
             output.write_page(staging, page, None, output.page_markdown(nb, page, body, has_image=False))
-            return body, BLANK_HASH, "done", 0, 0.0
+            return body, h, "done", 0, 0.0
 
         png = staging / f"{output.page_stem(page)}.png"
         render.render_png(page.rm_path, png)

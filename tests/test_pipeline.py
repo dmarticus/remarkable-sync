@@ -319,3 +319,31 @@ def test_zero_page_notebook_is_not_published(env):
     run(env, FakeTranscriber(), includes=["Work"])
     assert not (env.output_root / "Work" / "Spec").exists()
     assert "Spec" not in (env.output_root / "INDEX.md").read_text()
+
+
+def _stroke_free_rm() -> bytes:
+    """The sample page with every stroke removed: an .rm file that holds nothing."""
+    import io
+    import rmscene
+
+    with SAMPLE_RM.open("rb") as f:
+        blocks = [b for b in rmscene.read_blocks(f) if type(b).__name__ != "SceneLineItemBlock"]
+    buf = io.BytesIO()
+    rmscene.write_blocks(buf, blocks)
+    return buf.getvalue()
+
+
+def test_page_file_without_strokes_does_not_force_rebuild_every_run(env):
+    from conftest import LEGACY
+
+    pdir = env.mirror / LEGACY
+    pdir.mkdir(exist_ok=True)
+    content = json.loads((env.mirror / f"{LEGACY}.content").read_text())
+    pid = (content.get("pages") or [p["id"] for p in content["cPages"]["pages"]])[0]
+    (pdir / f"{pid}.rm").write_bytes(_stroke_free_rm())
+    run(env, FakeTranscriber(), includes=["Legacy"])
+    md = env.output_root / "Legacy" / "page-001.md"
+    assert "(blank page)" in md.read_text()
+    before = md.stat().st_ino
+    run(env, FakeTranscriber(), includes=["Legacy"])
+    assert md.stat().st_ino == before  # not rebuilt

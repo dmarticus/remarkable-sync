@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.18.0",
+    "pillow>=13.0.0",
     "resvg-py>=0.5.0",
     "rmc>=0.3.0",
     "rmscene>=0.6.1",

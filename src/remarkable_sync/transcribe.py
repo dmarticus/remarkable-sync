@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import anthropic
+from PIL import Image
 
 KEYCHAIN_SERVICE = "remarkable-sync"
 KEYCHAIN_ACCOUNT = "anthropic"
@@ -19,6 +21,38 @@ PROMPT = (
     "add a short `> [drawing: …]` description of what it shows and how parts connect. "
     "Mark illegible words as `[?]`. Output only the Markdown."
 )
+
+
+# The API rejects images over 8000 px on a side, and above 20 images per request
+# it caps each at 2000 px. Long scrolling pages are sent as overlapping slices.
+MAX_SIDE = 2000
+SLICE_OVERLAP = 150
+SLICES_NOTE = (
+    "This page is long, so it is sent as {n} images: consecutive slices from top to bottom, "
+    "each overlapping the next a little. Transcribe it once, as one page, without repeating "
+    "lines that appear in two slices."
+)
+
+
+def _slices(png: Path) -> list[bytes]:
+    """PNG bytes to send: the page itself if it fits, else top-to-bottom overlapping slices."""
+    raw = Path(png).read_bytes()
+    with Image.open(io.BytesIO(raw)) as img:
+        w, h = img.size
+        if w <= MAX_SIDE and h <= MAX_SIDE:
+            return [raw]
+        if w > MAX_SIDE:
+            img = img.resize((MAX_SIDE, max(1, round(h * MAX_SIDE / w))), Image.LANCZOS)
+            w, h = img.size
+        out, top = [], 0
+        while True:
+            bottom = min(top + MAX_SIDE, h)
+            buf = io.BytesIO()
+            img.crop((0, top, w, bottom)).save(buf, "PNG")
+            out.append(buf.getvalue())
+            if bottom >= h:
+                return out
+            top = bottom - SLICE_OVERLAP
 
 
 @dataclass(frozen=True)
@@ -64,7 +98,14 @@ class Transcriber:
         text = f"{PROMPT}\n\nPage: {context}"
         if typed_text:
             text += f"\n\nTyped text on this page (exact):\n{typed_text}"
-        data = base64.standard_b64encode(Path(png).read_bytes()).decode()
+        slices = _slices(png)
+        if len(slices) > 1:
+            text += "\n\n" + SLICES_NOTE.format(n=len(slices))
+        images = [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                         "data": base64.standard_b64encode(b).decode()}}
+            for b in slices
+        ]
         try:
             resp = client.beta.messages.create(
                 model=self.model,
@@ -75,10 +116,7 @@ class Transcriber:
                 messages=[
                     {
                         "role": "user",
-                        "content": [
-                            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
-                            {"type": "text", "text": text},
-                        ],
+                        "content": [*images, {"type": "text", "text": text}],
                     }
                 ],
             )

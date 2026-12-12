@@ -91,3 +91,46 @@ def test_api_key_from_keychain(monkeypatch):
     assert transcribe.api_key() == "sk-keychain"
     assert seen["cmd"][:2] == ["security", "find-generic-password"]
     assert ["-s", "remarkable-sync"] == seen["cmd"][2:4] and ["-a", "anthropic"] == seen["cmd"][4:6]
+
+
+def _png(tmp_path, w, h):
+    from PIL import Image
+
+    p = tmp_path / f"{w}x{h}.png"
+    Image.new("RGB", (w, h), "white").save(p)
+    return p
+
+
+def _image_sizes(call):
+    import base64, io
+    from PIL import Image
+
+    return [
+        Image.open(io.BytesIO(base64.b64decode(b["source"]["data"]))).size
+        for b in call["messages"][0]["content"]
+        if b["type"] == "image"
+    ]
+
+
+def test_normal_page_sent_as_one_image(tmp_path):
+    client, msgs = fake_client(response=response("x"))
+    transcribe.Transcriber("m", client=client).page(_png(tmp_path, 1404, 1872), typed_text="", context="c")
+    assert _image_sizes(msgs.calls[0]) == [(1404, 1872)]
+
+
+def test_tall_page_split_into_ordered_overlapping_slices(tmp_path):
+    client, msgs = fake_client(response=response("x"))
+    r = transcribe.Transcriber("m", client=client).page(_png(tmp_path, 1405, 16409), typed_text="", context="c")
+    assert r.ok
+    sizes = _image_sizes(msgs.calls[0])
+    assert len(sizes) > 1 and all(w <= 2000 and h <= 2000 for w, h in sizes)
+    # slices overlap, so together they cover more than the page
+    assert sum(h for _, h in sizes) > 16409
+    content = msgs.calls[0]["messages"][0]["content"]
+    assert content[-1]["type"] == "text" and "top to bottom" in content[-1]["text"]
+
+
+def test_wide_page_scaled_to_fit(tmp_path):
+    client, msgs = fake_client(response=response("x"))
+    transcribe.Transcriber("m", client=client).page(_png(tmp_path, 5000, 3000), typed_text="", context="c")
+    assert all(w <= 2000 and h <= 2000 for w, h in _image_sizes(msgs.calls[0]))
