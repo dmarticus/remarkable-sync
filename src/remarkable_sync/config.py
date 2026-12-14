@@ -40,6 +40,11 @@ class Paths:
 
 
 def default_paths() -> Paths:
+    # REMARKABLE_SYNC_HOME keeps everything in one folder, apart from your real setup
+    # (used for demos and trying things out).
+    if alt := os.environ.get("REMARKABLE_SYNC_HOME"):
+        root = Path(alt).expanduser()
+        return Paths.under(root / "notes", root / "data", root / "sync.log", root / "include.txt")
     home = Path.home()
     return Paths.under(
         output_root=home / "notes" / "remarkable",

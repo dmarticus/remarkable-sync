@@ -4,6 +4,8 @@ Copies handwritten notebooks off a reMarkable 1/2 whenever it's plugged into thi
 transcribes each page with Claude, and keeps `~/notes/remarkable/` up to date so coding agents
 (Claude Code, Codex) can read your notes.
 
+![remarkable-sync demo: list notebooks, include one, read the transcription, ask Claude Code about it](demo/demo.gif)
+
 - **Read-only on the tablet.** It lists and copies files over SSH; it never writes to the device.
 - **Opt-in.** Nothing is transcribed or published until you `include` a notebook or folder.
 - **Incremental.** Only new or changed pages are rendered and sent for transcription.
@@ -64,3 +66,11 @@ A page whose transcription failed (no key, API error) keeps its PNG and gets a
 ```sh
 uv run pytest
 ```
+
+## Recording the demo
+
+`demo/` re-records the GIF above with [vhs](https://github.com/charmbracelet/vhs) in a separate
+folder (`REMARKABLE_SYNC_HOME=~/remarkable-demo`), so your real notes never appear. Put the
+notebook to show in `~/remarkable-demo/data/mirror`, then run `vhs demo/readme.tape`. For the
+1080p side-by-side video, run `vhs demo/twitter.tape` and
+`uv run python demo/compose.py ~/remarkable-demo/notes/<Notebook> demo/out/terminal.mp4 demo/out/demo.mov`.

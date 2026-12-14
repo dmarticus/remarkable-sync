@@ -3,3 +3,4 @@ __pycache__/
 .superpowers/
 *.pyc
 .pytest_cache/
+demo/out/
