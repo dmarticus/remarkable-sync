@@ -118,17 +118,22 @@ def _edit_includes(paths, entry: str, add: bool) -> int:
         if known and entry not in known:
             print(f"No notebook or folder named {entry!r}. See `remarkable-sync list`.", file=sys.stderr)
             return 2
-        if entry not in current:
-            current.append(entry)
+    elif entry not in current:
+        print(f"{entry!r} is not in the include list.", file=sys.stderr)
+        return 2
+    # Change only the line(s) for this entry; comments and order are the user's.
+    try:
+        lines = paths.include_file.read_text().splitlines()
+    except FileNotFoundError:
+        lines = ["# Notebooks and folders synced to ~/notes/remarkable (one per line)"]
+    if add:
+        if entry not in (nbs.include_entry(l) for l in lines):
+            lines.append(entry)
     else:
-        if entry not in current:
-            print(f"{entry!r} is not in the include list.", file=sys.stderr)
-            return 2
-        current.remove(entry)
+        lines = [l for l in lines if nbs.include_entry(l) != entry]
     paths.include_file.parent.mkdir(parents=True, exist_ok=True)
-    header = "# Notebooks and folders synced to ~/notes/remarkable (one per line)\n"
     tmp = paths.include_file.with_name(f".{paths.include_file.name}.tmp")
-    tmp.write_text(header + "".join(f"{e}\n" for e in current))
+    tmp.write_text("".join(f"{l}\n" for l in lines))
     try:
         os.replace(tmp, paths.include_file)
     finally:

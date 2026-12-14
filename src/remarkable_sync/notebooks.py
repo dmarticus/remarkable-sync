@@ -146,12 +146,18 @@ def load_includes(path: Path) -> list[str]:
         lines = Path(path).read_text().splitlines()
     except FileNotFoundError:
         return []
-    out = []
-    for line in lines:
-        line = line.split("#", 1)[0].strip().strip("/").strip()
-        if line:
-            out.append(line)
-    return out
+    return [e for line in lines if (e := include_entry(line))]
+
+
+def include_entry(line: str) -> str | None:
+    """The notebook or folder a line of the include file names, or None.
+
+    Only a line starting with `#` is a comment, so names like "C# notes" work.
+    """
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    return line.strip("/").strip() or None
 
 
 def is_included(nb: Notebook, includes: list[str]) -> bool:

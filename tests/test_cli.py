@@ -172,3 +172,26 @@ def test_include_file_replaced_atomically(paths, monkeypatch):
     with pytest.raises(OSError):
         cli.main(["include", "Work"])
     assert paths.include_file.read_text() == before
+
+
+def test_include_and_exclude_keep_comments_and_order(paths):
+    build_xochitl(paths.mirror)
+    paths.include_file.parent.mkdir(parents=True, exist_ok=True)
+    paths.include_file.write_text("# work stuff\nWork\n\n# old\nLegacy   \n")
+    assert cli.main(["include", "Orphan"]) == 0
+    assert paths.include_file.read_text() == "# work stuff\nWork\n\n# old\nLegacy   \nOrphan\n"
+    assert cli.main(["exclude", "Legacy"]) == 0
+    assert paths.include_file.read_text() == "# work stuff\nWork\n\n# old\nOrphan\n"
+
+
+def test_include_notebook_with_hash_in_name(paths):
+    import json
+    from conftest import LEGACY
+
+    build_xochitl(paths.mirror)
+    meta = paths.mirror / f"{LEGACY}.metadata"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "visibleName": "C# notes"}))
+    assert cli.main(["include", "C# notes"]) == 0
+    assert (paths.output_root / "C# notes" / "page-001.md").exists()
+    assert cli.main(["exclude", "C# notes"]) == 0
+    assert not (paths.output_root / "C# notes").exists()

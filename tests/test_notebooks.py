@@ -80,3 +80,9 @@ def test_load_includes(tmp_path):
     assert nbs.load_includes(f) == []
     f.write_text("# my notebooks\nDaily log\n\n  Work/Design/  \n")
     assert nbs.load_includes(f) == ["Daily log", "Work/Design"]
+
+
+def test_hash_inside_a_name_is_not_a_comment(tmp_path):
+    f = tmp_path / "include.txt"
+    f.write_text("# my notebooks\nC# notes\n  # indented comment\nIssue #12\n")
+    assert nbs.load_includes(f) == ["C# notes", "Issue #12"]
