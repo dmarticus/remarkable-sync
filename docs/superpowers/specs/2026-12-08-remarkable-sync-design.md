@@ -48,4 +48,4 @@ Make handwritten notes and drawings from a reMarkable (rM1/rM2, no Connect subsc
 ## Left to the builder
 - Change detection (file mtimes/hashes in a small state file).
 - Exact transcription prompt and model choice.
-- Handling of deleted/trashed notebooks (mirror deletions in output).
+- Handling of deleted/trashed notebooks (mirror deletions in output). Decided 2026-12-14: only notebooks trashed on the tablet (or excluded) lose their notes; a notebook that vanishes outright (factory reset, a different tablet, trash emptied while unplugged) keeps its local copy and notes. `remarkable-sync exclude` removes those by hand.

@@ -6,6 +6,7 @@ changed ones back with `tar -c`. Nothing is ever written to the tablet.
 
 from __future__ import annotations
 
+import logging
 import os
 import shlex
 import shutil
@@ -19,6 +20,7 @@ from typing import Callable
 from .config import HOST, REMOTE_ROOT, SSH_KEY
 
 # Only what we need: metadata, page order and pen strokes (not PDFs, EPUBs or thumbnails).
+log = logging.getLogger(__name__)
 SYNCED_SUFFIXES = (".metadata", ".content", ".rm")
 LIST_CMD = (
     f"cd {REMOTE_ROOT} && find . -type f "
@@ -149,6 +151,12 @@ def _fetch_batch(mirror: Path, batch: list[str], listing: Listing, run: Runner) 
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def _doc_id(rel: str) -> str:
+    """'./<id>.metadata', './<id>.content' or './<id>/<page>.rm' -> '<id>'."""
+    first = rel.removeprefix("./").split("/", 1)[0]
+    return first.split(".", 1)[0]
+
+
 def sync_mirror(mirror: Path, previous: Listing, run: Runner = _ssh) -> tuple[Listing, set[str]]:
     """Bring `mirror` in line with the tablet. Returns (new listing, changed relpaths).
 
@@ -162,12 +170,19 @@ def sync_mirror(mirror: Path, previous: Listing, run: Runner = _ssh) -> tuple[Li
     listing = list_remote(run)
 
     to_fetch = sorted(p for p, v in listing.items() if not _local_matches(mirror, p, v))
-    removed = {p for p in previous if p not in listing}
+    # Only files of notebooks still on the tablet are deleted (a removed page, say).
+    # A notebook that vanishes outright (factory reset, a different tablet) keeps
+    # its local copy and so its notes; deleting on the tablet goes through the
+    # trash, which the pipeline already honours.
+    live = {_doc_id(p) for p in listing}
+    removed = {p for p in previous if p not in listing and _doc_id(p) in live}
     for f in mirror.rglob("*"):
         if f.is_file():
             rel = "./" + f.relative_to(mirror).as_posix()
-            if rel not in listing:
+            if rel not in listing and _doc_id(rel) in live:
                 removed.add(rel)
+    if gone := {_doc_id(p) for p in previous} - live:
+        log.warning("%d notebook(s) no longer on the tablet; keeping their notes", len(gone))
 
     for batch in _batches(to_fetch):
         _fetch_batch(mirror, batch, listing, run)

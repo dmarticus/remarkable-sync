@@ -30,7 +30,7 @@ uv run remarkable-sync install
 ```
 
 `install` points launchd at this checkout's `.venv`, so keep the repo where it is (or re-run
-`install` after moving it). After a major tablet firmware update the SSH key may be wiped; the log
+`install` after moving it). Notebooks you trash on the tablet are removed from your notes; notebooks that just disappear (a factory reset, a different tablet) are kept, and `exclude` removes them. After a major tablet firmware update the SSH key may be wiped; the log
 will say so — re-run step 1.
 
 ## Commands

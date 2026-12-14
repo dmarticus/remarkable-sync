@@ -53,7 +53,7 @@ def test_first_run_writes_pages_and_indexes(env):
     assert "[Page 1](page-001.md)" in (nb / "index.md").read_text()
     index = (env.output_root / "INDEX.md").read_text().splitlines()
     entries = [l for l in index if l.startswith("- ")]
-    assert "[Auth flow](Work/Design/Auth flow/index.md)" in entries[0]  # newest first
+    assert "[Auth flow](<Work/Design/Auth flow/index.md>)" in entries[0]  # newest first
     assert s.new_pages == len(t.calls) > 0
 
 
@@ -347,3 +347,19 @@ def test_page_file_without_strokes_does_not_force_rebuild_every_run(env):
     before = md.stat().st_ino
     run(env, FakeTranscriber(), includes=["Legacy"])
     assert md.stat().st_ino == before  # not rebuilt
+
+
+def test_index_links_work_with_spaces_and_brackets(env):
+    run(env, FakeTranscriber(), includes=["Work"])
+    index = (env.output_root / "INDEX.md").read_text()
+    assert "[Auth flow](<Work/Design/Auth flow/index.md>)" in index
+
+
+def test_index_escapes_link_text_and_destination(tmp_path):
+    from datetime import datetime, timezone
+    from remarkable_sync import notebooks as nbs, output
+
+    nb = nbs.Notebook("i", "[draft] <plan>", (), "notebook", datetime(2026, 1, 1, tzinfo=timezone.utc), 0, [])
+    output.write_indexes(tmp_path, [(nb, tmp_path / "[draft] <plan>", [])])
+    line = [l for l in (tmp_path / "INDEX.md").read_text().splitlines() if l.startswith("- ")][0]
+    assert r"[\[draft\] \<plan>](<[draft] %3Cplan%3E/index.md>)" in line

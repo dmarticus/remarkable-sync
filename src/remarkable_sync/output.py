@@ -61,6 +61,13 @@ def _preview(body: str) -> str:
     return ""
 
 
+def _md_link(text: str, dest: str) -> str:
+    """A Markdown link that survives spaces, brackets and angle brackets in names."""
+    text = text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("<", "\\<")
+    dest = dest.replace("<", "%3C").replace(">", "%3E")
+    return f"[{text}](<{dest}>)"
+
+
 def write_indexes(root: Path, entries: list[tuple[Notebook, Path, list[tuple[Page, str]]]]) -> None:
     """entries: (notebook, its output dir, [(page, body text)])."""
     root.mkdir(parents=True, exist_ok=True)
@@ -87,6 +94,6 @@ def write_indexes(root: Path, entries: list[tuple[Notebook, Path, list[tuple[Pag
         rel = dir.relative_to(root).as_posix()
         folder = "/".join(nb.folder) or "(top level)"
         out.append(
-            f"- {nb.last_modified.date().isoformat()} · {folder} · [{nb.name}]({rel}/index.md) · {len(pages)} pages"
+            f"- {nb.last_modified.date().isoformat()} · {folder} · {_md_link(nb.name, f"{rel}/index.md")} · {len(pages)} pages"
         )
     _atomic_write(root / "INDEX.md", ("\n".join(out) + "\n").encode())

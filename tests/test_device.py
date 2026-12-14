@@ -180,3 +180,31 @@ def test_host_key_failure_has_its_own_error():
     err = device._classify(255, b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n")
     assert isinstance(err, device.HostKeyError)
     assert "ssh-keygen -R 10.11.99.1" in str(err)
+
+
+def test_notebook_gone_from_tablet_is_kept_in_mirror(tmp_path, remote):
+    """A notebook whose files vanish (factory reset, other tablet) keeps its local copy."""
+    import shutil
+
+    mirror = tmp_path / "mirror"
+    listing, _ = device.sync_mirror(mirror, {}, run=remote)
+    shutil.rmtree(remote.root / "nb1")
+    (remote.root / "nb1.metadata").unlink()
+    (remote.root / "nb2").mkdir()
+    (remote.root / "nb2.metadata").write_text('{"visibleName": "New tablet"}')
+    listing2, changed = device.sync_mirror(mirror, listing, run=remote)
+    assert (mirror / "nb1" / "p1.rm").read_bytes() == b"x" * 5000
+    assert (mirror / "nb1.metadata").exists()
+    assert (mirror / "nb2.metadata").exists()
+    assert changed == {"./nb2.metadata"}
+
+
+def test_empty_listing_keeps_mirror(tmp_path, remote):
+    import shutil
+
+    mirror = tmp_path / "mirror"
+    listing, _ = device.sync_mirror(mirror, {}, run=remote)
+    shutil.rmtree(remote.root)
+    remote.root.mkdir()
+    device.sync_mirror(mirror, listing, run=remote)
+    assert sorted(p.name for p in mirror.rglob("*") if p.is_file()) == ["nb1.metadata", "p1.rm", "p2.rm"]
